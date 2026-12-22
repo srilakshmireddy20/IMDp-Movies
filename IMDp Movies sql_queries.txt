@@ -1,0 +1,155 @@
+SQL Script — Part 1: Database Setup & JSON_TABLE Director Extraction
+-- IMDb / TMDB Movies SQL Capstone
+-- Dataset: Kaggle TMDB 5000 Movie Dataset
+-- Import the two CSV files as:
+--   tmdb_5000_movies (20 columns from movies CSV)
+--   tmdb_5000_credits (movie_id, title, cast, crew)
+-- MySQL 8.0+ recommended for JSON_TABLE.
+
+CREATE DATABASE IF NOT EXISTS imdb_capstone;
+USE imdb_capstone;
+
+-- 1. Check imported row counts
+SELECT COUNT(*) AS movie_rows FROM tmdb_5000_movies;
+SELECT COUNT(*) AS credit_rows FROM tmdb_5000_credits;
+
+-- 2. Build normalized director and movie-director tables from crew JSON.
+CREATE TABLE IF NOT EXISTS directors (
+    director_id BIGINT PRIMARY KEY,
+    director_name VARCHAR(255) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS movie_directors (
+    movie_id BIGINT NOT NULL,
+    director_id BIGINT NOT NULL,
+    PRIMARY KEY (movie_id, director_id),
+    FOREIGN KEY (director_id) REFERENCES directors(director_id)
+);
+
+INSERT IGNORE INTO directors (director_id, director_name)
+SELECT DISTINCT jt.director_id, jt.director_name
+FROM tmdb_5000_credits c
+JOIN JSON_TABLE(
+    c.crew,
+    '$[*]' COLUMNS (
+        job VARCHAR(100) PATH '$.job',
+        director_id BIGINT PATH '$.id',
+        director_name VARCHAR(255) PATH '$.name'
+    )
+) AS jt
+WHERE jt.job = 'Director';
+
+INSERT IGNORE INTO movie_directors (movie_id, director_id)
+SELECT DISTINCT c.movie_id, jt.director_id
+FROM tmdb_5000_credits c
+JOIN JSON_TABLE(
+    c.crew,
+    '$[*]' COLUMNS (
+        job VARCHAR(100) PATH '$.job',
+        director_id BIGINT PATH '$.id'
+    )
+) AS jt
+WHERE jt.job = 'Director';
+
+SQL Script — Part 2: Analytical Queries (Queries 3–15)
+-- 3. All movie data
+SELECT * FROM tmdb_5000_movies;
+
+-- 4. All director data
+SELECT * FROM directors;
+
+-- 5. Number of movies
+SELECT COUNT(*) AS total_movies FROM tmdb_5000_movies;
+
+-- 6. Find James Cameron, Luc Besson and John Woo
+SELECT * FROM directors
+WHERE director_name IN ('James Cameron', 'Luc Besson', 'John Woo');
+
+-- 7. Directors whose names start with S
+SELECT * FROM directors
+WHERE director_name LIKE 'S%'
+ORDER BY director_name;
+
+-- 8. Female director count
+-- NOT AVAILABLE from this Kaggle dataset: crew JSON has name, ID, job,
+-- department and related credits, but no reliable gender attribute.
+-- Do not infer gender from names. This question needs another verified source.
+
+-- 9. First 10 women directors
+-- Same limitation as query 8: no gender field in this dataset.
+-- If a verified gender column is added from an authoritative source:
+-- SELECT director_name FROM directors WHERE gender = 1
+-- ORDER BY director_name LIMIT 10;
+
+-- 10. Three most popular movies
+SELECT title, popularity
+FROM tmdb_5000_movies
+ORDER BY popularity DESC
+LIMIT 3;
+
+-- 11. Three most bankable movies.
+-- Definition used here: revenue-to-budget multiple; exclude zero budgets.
+SELECT title, budget, revenue,
+       ROUND(revenue / budget, 2) AS revenue_budget_multiple
+FROM tmdb_5000_movies
+WHERE budget > 0 AND revenue > 0
+ORDER BY revenue_budget_multiple DESC
+LIMIT 3;
+
+-- 12. Highest average vote since 2000.
+-- Exact ranking can be dominated by films with very few votes.
+SELECT title, release_date, vote_average, vote_count
+FROM tmdb_5000_movies
+WHERE release_date >= '2000-01-01'
+ORDER BY vote_average DESC, vote_count DESC
+LIMIT 1;
+
+-- Optional more stable version: require at least 1,000 votes.
+SELECT title, release_date, vote_average, vote_count
+FROM tmdb_5000_movies
+WHERE release_date >= '2000-01-01' AND vote_count >= 1000
+ORDER BY vote_average DESC, vote_count DESC
+LIMIT 1;
+
+-- 13. Movies directed by Brenda Chapman
+SELECT m.title, m.release_date, d.director_name
+FROM tmdb_5000_movies m
+JOIN tmdb_5000_credits c ON c.movie_id = m.id
+JOIN movie_directors md ON md.movie_id = m.id
+JOIN directors d ON d.director_id = md.director_id
+WHERE d.director_name = 'Brenda Chapman'
+ORDER BY m.release_date;
+
+-- 14. Director who made the most movies
+SELECT d.director_name, COUNT(DISTINCT md.movie_id) AS movie_count
+FROM directors d
+JOIN movie_directors md ON md.director_id = d.director_id
+GROUP BY d.director_id, d.director_name
+ORDER BY movie_count DESC
+LIMIT 1;
+
+-- 15. Most bankable director.
+-- Definition: highest total revenue across their movies.
+SELECT d.director_name,
+       COUNT(DISTINCT m.id) AS movie_count,
+       SUM(m.revenue) AS total_revenue,
+       SUM(m.budget) AS total_budget
+FROM directors d
+JOIN movie_directors md ON md.director_id = d.director_id
+JOIN tmdb_5000_movies m ON m.id = md.movie_id
+GROUP BY d.director_id, d.director_name
+ORDER BY total_revenue DESC
+LIMIT 1;
+
+-- Alternative director bankability: portfolio revenue / portfolio budget.
+SELECT d.director_name,
+       ROUND(SUM(m.revenue) / NULLIF(SUM(m.budget), 0), 2)
+         AS portfolio_revenue_budget_multiple
+FROM directors d
+JOIN movie_directors md ON md.director_id = d.director_id
+JOIN tmdb_5000_movies m ON m.id = md.movie_id
+WHERE m.budget > 0
+GROUP BY d.director_id, d.director_name
+HAVING SUM(m.budget) > 0
+ORDER BY portfolio_revenue_budget_multiple DESC
+LIMIT 1;
